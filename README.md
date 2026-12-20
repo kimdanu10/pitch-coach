@@ -55,7 +55,8 @@ python3 -m http.server 8765 --directory work/pitch-coach
 # 검증 스크립트 (헤드리스 Chromium / Playwright)
 python3 work/pitch-coach/checks/make_fixtures.py   # 테스트용 WAV·JSON 픽스처 생성
 python3 work/pitch-coach/checks/test_dsp.py         # DSP 단위 검증 22개 (YIN·분석기·BPM·피치 시프터·내장곡)
-python3 work/pitch-coach/checks/e2e_test.py         # 전체 E2E 50개 체크 (A: 45개 · B: 5개, 스크린샷 checks/shots/)
+python3 work/pitch-coach/checks/e2e_test.py         # 전체 로컬 E2E 50개 체크 (A: 45개 · B: 5개, 스크린샷 checks/shots/)
+python3 work/pitch-coach/checks/live_test.py        # 배포된 라이브 사이트(https://kimdanu10.github.io/pitch-coach/) 최종 검증 8개
 ```
 
 E2E에는 실제 네트워크로 '밤양갱'을 검색해 iTunes 30초 미리듣기를 자동으로 받아 디코딩·BPM·멜로디를 분석하고 +2키로 재생하는 라이브 검증(`A9c`~`A9c''`, 스크린샷 `21_search_live_bamyanggaeng.png`·`22_live_bamyanggaeng_preview_playing.png`)이 포함됩니다.
