@@ -86,22 +86,33 @@ def shot(pg, name, full=True):
 
 
 def stub_search_routes(pg):
+    import urllib.parse
     lrc = open(os.path.join(FIX, "lrclib_night.json"), encoding="utf-8").read()
     itc = open(os.path.join(FIX, "itunes_night.json"), encoding="utf-8").read()
+    wav = open(os.path.join(FIX, "test_melody.wav"), "rb").read()
     headers = {"Access-Control-Allow-Origin": "*", "Content-Type": "application/json; charset=utf-8"}
+    empty = '{"resultCount":0,"results":[]}'
 
     def handle_lrc(route):
         route.fulfill(status=200, headers=headers, body=lrc)
 
     def handle_itc(route):
         url = route.request.url
+        qs = urllib.parse.parse_qs(urllib.parse.urlparse(url).query)
+        term = (qs.get("term") or [""])[0]
         if "country=KR" in url:
-            route.fulfill(status=200, headers=headers, body='{"resultCount":0,"results":[]}')
-        else:
+            route.fulfill(status=200, headers=headers, body=empty)
+        elif ("밤편지" in term) or ("night" in term.lower()):
             route.fulfill(status=200, headers=headers, body=itc)
+        else:
+            route.fulfill(status=200, headers=headers, body=empty)
+
+    def handle_preview(route):
+        route.fulfill(status=200, headers={"Access-Control-Allow-Origin": "*", "Content-Type": "audio/wav"}, body=wav)
 
     pg.route("https://lrclib.net/**", handle_lrc)
     pg.route("https://itunes.apple.com/**", handle_itc)
+    pg.route("https://example.invalid/preview/**", handle_preview)
     return handle_lrc, handle_itc
 
 
@@ -318,29 +329,62 @@ def run_session_a(p):
       return { n: items.length, first: items[0].innerText.replace(/\\n/g, ' | '), status: document.getElementById('searchStatus').textContent,
         badges: Array.from(items[0].querySelectorAll('.badge')).map(b => b.textContent) };
     }""")
-    check("A8a search merges LRCLIB (synced lyrics) + iTunes (artwork/preview, KR→US fallback)",
-          sr["n"] == 3 and any("밤편지" in x for x in [sr["first"]]) and any("싱크 가사" in x for x in [sr["first"]]) and any("미리듣기" in x for x in [sr["first"]]),
-          {"n": sr["n"], "first": sr["first"], "badges": sr["badges"]})
+    check("A8a search merges LRCLIB (synced lyrics) + iTunes (preview, US storefront) & cross-search keeps preview on lyrics row",
+          sr["n"] == 3 and "밤편지" in sr["first"] and "싱크 가사" in sr["first"] and "미리듣기" in sr["first"]
+          and not any("KR" in x for x in [sr["status"]]), {"n": sr["n"], "first": sr["first"], "badges": sr["badges"]})
     shot(pg, "05_search_results.png")
     pg.click("#searchResults .search-item[data-idx='0']")
-    pg.wait_for_timeout(350)
-    sel = pg.evaluate("""() => { const s = PitchCoach.state.song; return { title: s.title, artist: s.artist, lines: s.lines.length, timed: s.timed,
+    # one click → auto fetch previewUrl → decode → BPM + melody analysis
+    pg.wait_for_function("() => { const s = PitchCoach.state.song; return s && s.source === 'search' && (s.previewLoaded === true || s.previewError); }", timeout=40000)
+    pg.wait_for_timeout(250)
+    sel = pg.evaluate("""() => { const s = PitchCoach.state.song; return { title: s.title, artist: s.artist, lines: s.lines.length, lrcLines: s.lrcLines ? s.lrcLines.length : 0, timed: s.timed,
+      previewMode: s.previewMode, previewLoaded: s.previewLoaded, notes: s.notes.length, dur: +s.duration.toFixed(2), bpm: s.bpm, beats: s.beats ? s.beats.length : 0,
       firstLine: s.lines[0], now: document.getElementById('lyricNow').textContent, actions: !document.getElementById('searchSongActions').classList.contains('hidden'),
-      hasAudioEl: !!document.querySelector('#searchSongActions audio'), notice: document.querySelector('.yt-row .notice').textContent }; }""")
-    check("A8b selecting result loads synced lyrics + preview + actions; YouTube limitation notice shown",
-          sel["title"] == "밤편지" and sel["lines"] == 5 and sel["timed"] and sel["firstLine"]["text"] == "이 밤 그날의 반딧불을"
-          and sel["actions"] and sel["hasAudioEl"] and "YouTube" in sel["notice"], sel)
-    shot(pg, "06_search_song_loaded.png")
-    # attach my own audio file to the searched song (keeps synced lyrics)
+      previewStatus: document.getElementById('previewStatus') ? document.getElementById('previewStatus').textContent : '',
+      previewNote: document.getElementById('previewNote').textContent, previewNoteShown: !document.getElementById('previewNote').classList.contains('hidden'),
+      bpmBadge: document.getElementById('songBpmInfo').textContent, bpmBadgeShown: !document.getElementById('songBpmInfo').classList.contains('hidden'),
+      badge: document.getElementById('songSourceBadge').textContent, attachTxt: document.getElementById('attachAudioBtn') ? document.getElementById('attachAudioBtn').textContent : '',
+      notice: document.querySelector('.yt-row .notice').textContent, hint: document.getElementById('playHint').textContent }; }""")
+    check("A8b one click on search result → preview auto-fetched, decoded & analyzed (notes + BPM + beats) → playable",
+          sel["title"] == "밤편지" and sel["previewMode"] and sel["previewLoaded"] and sel["notes"] >= 7 and sel["dur"] > 5
+          and isinstance(sel["bpm"], (int, float)) and 50 <= sel["bpm"] <= 200 and sel["beats"] >= 4
+          and sel["lines"] == 5 and sel["lrcLines"] == 5 and (sel["timed"] is False)
+          and sel["actions"] and "30초 미리듣기 자동 분석 완료" in sel["previewStatus"] and "30초" in sel["previewStatus"]
+          and sel["previewNoteShown"] and "30초" in sel["previewNote"] and "BPM" in sel["previewNote"]
+          and sel["bpmBadgeShown"] and "BPM" in sel["bpmBadge"] and "30초 미리듣기" in sel["badge"]
+          and "내 파일 올리기" in sel["attachTxt"] and "YouTube" in sel["notice"], sel)
+    shot(pg, "06_search_song_auto_preview.png")
+    # key shift (+2) works on the auto-fetched preview audio → probe real shifted output
+    pg.click("#guideToggle"); pg.wait_for_timeout(60)  # guide off so only shifted audio is probed
+    for _ in range(2):
+        pg.click("#keyUp")
+    pg.wait_for_timeout(80)
+    pg.click("#playBtn"); pg.wait_for_timeout(300)
+    probe_prev = pg.evaluate("() => window.__probe(2200)")
+    pg.wait_for_timeout(100)
+    prev_state = pg.evaluate("() => ({playing: PitchCoach.state.playing, t: +PitchCoach.currentTime().toFixed(2), shift: PitchCoach.state.keyShift, keyVal: document.getElementById('keyValue').textContent})")
+    good_prev = [x for x in probe_prev if x["voiced"] and x["cents"] is not None and abs(x["cents"]) <= 70]
+    exp_prev = [x for x in probe_prev if x["exp"] is not None]
+    check("A8b2 preview song +2키: plays through WSOLA shifter, output pitch matches transposed targets (±70¢)",
+          prev_state["playing"] and prev_state["shift"] == 2 and "+2키" in prev_state["keyVal"] and prev_state["t"] > 0.8
+          and len(good_prev) >= max(2, len(exp_prev) // 2), {"state": prev_state, "probe": len(probe_prev), "withTarget": len(exp_prev), "inTune": len(good_prev)})
+    pg.evaluate("() => PitchCoach.resetPlayback()")
+    shot(pg, "06b_search_preview_key_plus2.png")
+    pg.click("#keyReset"); pg.wait_for_timeout(100)
+    pg.click("#guideToggle"); pg.wait_for_timeout(60)
+    # attach my own full audio file to the searched song (keeps synced lyrics & restores LRC timing)
     pg.set_input_files("#attachFileInput", os.path.join(FIX, "test_melody.wav"))
-    pg.wait_for_function("() => { const s = PitchCoach.state.song; return s && s.source === 'search' && s.audioBuffer && s.notes && s.notes.length >= 5; }", timeout=60000)
+    pg.wait_for_function("() => { const s = PitchCoach.state.song; return s && s.source === 'search' && s.audioBuffer && s.notes && s.notes.length >= 5 && !s.previewMode && s.previewLoaded !== true; }", timeout=60000)
     pg.wait_for_timeout(200)
-    att = pg.evaluate("() => { const s = PitchCoach.state.song; return { title: s.title, lines: s.lines.length, timed: s.timed, notes: s.notes.length, badge: document.getElementById('songSourceBadge').textContent, status: document.getElementById('uploadStatus').textContent }; }")
-    check("A8c attaching own audio to searched song keeps title+synced lyrics and adds analyzed melody",
-          att["title"] == "밤편지" and att["lines"] == 5 and att["timed"] and att["notes"] >= 5 and "검색+내 음원" in att["badge"], att)
+    att = pg.evaluate("""() => { const s = PitchCoach.state.song; return { title: s.title, lines: s.lines.length, timed: s.timed, notes: s.notes.length, badge: document.getElementById('songSourceBadge').textContent,
+      status: document.getElementById('uploadStatus').textContent, previewStatus: document.getElementById('previewStatus') ? document.getElementById('previewStatus').textContent : '', bpm: s.bpm }; }""")
+    check("A8c secondary '내 파일 올리기' full-song attach keeps title+synced lyrics, restores LRC timing, adds melody+BPM",
+          att["title"] == "밤편지" and att["lines"] == 5 and att["timed"] and att["notes"] >= 5 and "검색+내 음원" in att["badge"]
+          and "내 풀곡 음원 분석 완료" in att["previewStatus"] and "분석 완료" in att["status"], att)
     shot(pg, "07_search_attached_audio.png")
     pg.unroute("https://lrclib.net/**")
     pg.unroute("https://itunes.apple.com/**")
+    pg.unroute("https://example.invalid/preview/**")
 
     # ---- A9: live LRCLIB (real network) ----
     pg.fill("#searchInput", "아리랑")
@@ -368,6 +412,46 @@ def run_session_a(p):
     shot(pg, "08b_youtube_url_embed.png")
     pg.unroute("https://www.youtube-nocookie.com/**")
     pg.unroute("https://www.youtube.com/**")
+
+    # ---- A9c: LIVE real network — search '밤양갱' → iTunes US preview auto-fetch/decode → BPM·melody → +2키 playback ----
+    pg.fill("#searchInput", "밤양갱")
+    pg.click("#searchBtn")
+    try:
+        pg.wait_for_function("() => PitchCoach.state.search.loading === false && document.getElementById('searchStatus').textContent.indexOf('검색 중') < 0", timeout=30000)
+        pg.wait_for_timeout(300)
+        res_live = pg.evaluate("""() => Array.from(document.querySelectorAll('#searchResults .search-item')).slice(0, 4).map(el => el.innerText.replace(/\\n/g, ' | '))""")
+        print("     live 밤양갱 results:", res_live, flush=True)
+        first_ok = len(res_live) >= 1 and ("밤양갱" in res_live[0] or "Bam Yang Gang" in res_live[0]) and "미리듣기" in res_live[0]
+        check("A9c live search '밤양갱' returns results with preview badge (LRCLIB + iTunes US/cross-search)", first_ok, res_live[:2])
+        shot(pg, "21_search_live_bamyanggaeng.png")
+        pg.click("#searchResults .search-item[data-idx='0']")
+        pg.wait_for_function("() => { const s = PitchCoach.state.song; return s && s.source === 'search' && (s.previewLoaded === true || s.previewError); }", timeout=60000)
+        pg.wait_for_timeout(300)
+        livep = pg.evaluate("""() => { const s = PitchCoach.state.song; return { title: s.title, artist: s.artist, loaded: s.previewLoaded, err: s.previewError, notes: s.notes ? s.notes.length : 0,
+          dur: +(s.duration||0).toFixed(2), bpm: s.bpm, beats: s.beats ? s.beats.length : 0, bpmBadge: document.getElementById('songBpmInfo').textContent, bpmShown: !document.getElementById('songBpmInfo').classList.contains('hidden'),
+          previewNote: document.getElementById('previewNote').textContent, badge: document.getElementById('songSourceBadge').textContent,
+          previewStatus: document.getElementById('previewStatus') ? document.getElementById('previewStatus').textContent : '', playable: PitchCoach.canPlay(s),
+          vrange: (() => { if (!s.notes || !s.notes.length) return null; let lo=127, hi=0; for (const n of s.notes){ if(n.midi<lo) lo=n.midi; if(n.midi>hi) hi=n.midi; } return [lo,hi]; })() }; }""")
+        check("A9c' live '밤양갱' preview fetch→decode→analysis: ~30s audio, melody notes, BPM + beat grid, playable",
+              livep["loaded"] and (not livep["err"]) and 25 <= livep["dur"] <= 31 and livep["notes"] >= 10
+              and isinstance(livep["bpm"], (int, float)) and 50 <= livep["bpm"] <= 200 and livep["beats"] >= 8
+              and livep["bpmShown"] and "BPM" in livep["bpmBadge"] and livep["playable"] and "30초" in livep["previewNote"]
+              and "30초 미리듣기 자동 분석 완료" in livep["previewStatus"] and "미리듣기" in livep["badge"], livep)
+        print("     live 밤양갱 analysis:", json.dumps({k: livep[k] for k in ("title", "artist", "dur", "notes", "bpm", "beats", "vrange")}, ensure_ascii=False), flush=True)
+        for _ in range(2):
+            pg.click("#keyUp")
+        pg.wait_for_timeout(100)
+        pg.click("#playBtn"); pg.wait_for_timeout(2500)
+        pg.evaluate("""() => { const a = PitchCoach.state.audio; if (!window.__liveAn) { window.__liveAn = a.ctx.createAnalyser(); window.__liveAn.fftSize = 2048; a.master.connect(window.__liveAn); } }""")
+        pg.wait_for_timeout(450)
+        live_play = pg.evaluate("""() => { const st = PitchCoach.state, a = st.audio; const buf = new Float32Array(2048); let maxRms = 0; for (let k = 0; k < 6; k++) { window.__liveAn.getFloatTimeDomainData(buf); let ss=0; for (let i=0;i<buf.length;i++) ss+=buf[i]*buf[i]; maxRms = Math.max(maxRms, Math.sqrt(ss/buf.length)); } return { playing: st.playing, t: +PitchCoach.currentTime().toFixed(2), shift: st.keyShift, ctx: a.ctx.state, rms: +maxRms.toFixed(4), keyVal: document.getElementById('keyValue').textContent, notes: st.song.notes.length, fx: !!st.audio.shifter }; }""")
+        check("A9c'' live preview plays at +2키 (timeline advances, shifted audio audible through WSOLA worklet)",
+              live_play["playing"] and live_play["t"] > 1.2 and live_play["shift"] == 2 and "+2키" in live_play["keyVal"] and live_play["ctx"] == "running" and live_play["rms"] > 0.005 and live_play["fx"], live_play)
+        shot(pg, "22_live_bamyanggaeng_preview_playing.png")
+        pg.evaluate("() => PitchCoach.resetPlayback()")
+        pg.click("#keyReset"); pg.wait_for_timeout(120)
+    except Exception as e:
+        check("A9c live '밤양갱' preview auto-analysis flow", False, str(e)[:200])
 
     # ---- A10: 도레미 tab with REAL fake mic (440Hz = A4) ----
     pg.click('.tab[data-tab="doremi"]'); pg.wait_for_timeout(250)

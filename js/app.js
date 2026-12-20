@@ -662,10 +662,41 @@
   // ════════════════════════════════ SONG SELECTION ════════════════════════════════
   function songSourceLabel(song) {
     if (!song) return '대기';
+    if (song.previewMode) return '30초 미리듣기';
     if (song.audioBuffer) return song.source === 'search' ? '검색+내 음원' : '내 음원';
     if (song.builtinId) return '내장곡';
     if (song.source === 'search') return '검색';
+    if (song.source === 'youtube') return 'YouTube';
     return '곡';
+  }
+
+  function updateBpmBadge() {
+    const song = state.song;
+    const el = $('songBpmInfo');
+    if (!el) return;
+    if (song && song.bpm) {
+      el.classList.remove('hidden');
+      el.textContent = `♩ ${Math.abs(song.bpm - Math.round(song.bpm)) < 0.5 ? Math.round(song.bpm) : song.bpm.toFixed(1)} BPM`;
+      el.title = song.builtinId ? '곡에 지정된 빠르기' : '음원의 에너지 온셋으로 자동 추정한 빠르기(BPM)';
+    } else el.classList.add('hidden');
+  }
+
+  /** beat grid for the piano roll: built-ins use exact bpm, analyzed audio uses detected beats */
+  function getBeatGrid(song) {
+    if (!song) return null;
+    if (song._beatGrid !== undefined) return song._beatGrid;
+    let grid = null;
+    if (song.builtinId && song.bpm) {
+      const spb = 60 / song.bpm;
+      const beats = [];
+      const nb = Math.ceil((song.duration || 0) / spb - 1e-6);
+      for (let i = 0; i <= nb; i++) beats.push(i * spb);
+      grid = { beats, beatsPerBar: song.beatsPerBar || 4 };
+    } else if (song.beats && song.beats.length) {
+      grid = { beats: song.beats, beatsPerBar: 4 };
+    }
+    song._beatGrid = grid;
+    return grid;
   }
 
   function setCurrentSong(song) {
@@ -689,6 +720,17 @@
     $('timeTotal').textContent = NC.formatTime(song.duration || 0);
     $('timeNow').textContent = '0:00';
     $('seekBar').value = 0;
+    updateBpmBadge();
+    const pn = $('previewNote');
+    if (pn) {
+      if (song && song.previewMode) {
+        pn.classList.remove('hidden');
+        pn.textContent = '🎧 iTunes 30초 미리듣기(하이라이트) 구간을 자동 분석했어요 · 키 조절·가이드·채점 모두 이 30초 구간 기준 (원곡 풀곡은 "내 파일 올리기"로)';
+      } else if (song && song.source === 'search' && song.previewLoading) {
+        pn.classList.remove('hidden');
+        pn.textContent = '🎧 30초 미리듣기 음원을 받아 박자(BPM)와 음정을 자동 분석하고 있어요…';
+      } else pn.classList.add('hidden');
+    }
     updateKeyUI();
     updateBuiltinActive();
     renderLyricsPanel();
@@ -696,8 +738,8 @@
     const hasNotes = !!(song.notes && song.notes.length);
     $('rollEmpty').classList.toggle('hidden', hasNotes);
     if (!hasNotes) {
-      $('rollEmpty').textContent = song.audioBuffer ? '이 곡에서는 멜로디를 찾지 못했어요' : '이 곡은 멜로디 정보가 없어요 — 음원 파일을 올려서 분석해 보세요';
-    }
+      $('rollEmpty').textContent = (song.previewLoading ? '음원을 받아 박자·음정을 분석 중이에요…' : (song.audioBuffer ? '이 곡에서는 멜로디를 찾지 못했어요' : '이 곡은 멜로디 정보가 없어요 — 음원 파일을 올려서 분석해 보세요'));
+    } else $('rollEmpty').textContent = '';
     renderAllFinder();
     updatePlayButton();
     updatePracticeUI(0, state.mic.lastPitch || { voiced: false });
@@ -800,6 +842,17 @@
     const song = state.song;
     const nowEl = $('lyricNow'), nextEl = $('lyricNext');
     if (!song) { setText('lyricNow', '—'); setText('lyricNext', ''); return; }
+    if (song.previewMode) {
+      setText('lyricNow', song.title || '30초 미리듣기');
+      const nLines = (song.lines || []).length;
+      setText('lyricNext', `🎧 30초 미리듣기 하이라이트 구간에서 추출한 멜로디로 연습 중${nLines ? ` · 가사 ${nLines}줄은 '가사' 버튼에서` : ''}`);
+      return;
+    }
+    if (song.source === 'search' && song.previewLoading) {
+      setText('lyricNow', song.title || '—');
+      setText('lyricNext', '🎧 30초 미리듣기 음원을 받아 박자·음정을 분석 중이에요…');
+      return;
+    }
     const lines = song.lines || [];
     if (!lines.length) {
       setText('lyricNow', song.title || '—');
@@ -936,7 +989,7 @@
     });
   }
   async function searchItunesCountry(q, country) {
-    const url = `https://itunes.apple.com/search?term=${encodeURIComponent(q)}&entity=song&media=music&limit=8&country=${country}`;
+    const url = `https://itunes.apple.com/search?term=${encodeURIComponent(q)}&entity=song&media=music&limit=10` + (country ? `&country=${country}` : '');
     try {
       const data = await fetchJSONTimeout(url, 7000);
       return (data.results || []).map(mapItunes);
@@ -944,12 +997,34 @@
       return await jsonpItunes(url);
     }
   }
+  // NOTE: the KR storefront returns 0 results for Korean queries (observed live),
+  // while US / no-country returns them with playable previewUrl — so prefer US.
   async function searchItunesSmart(q) {
-    for (const c of ['KR', 'US']) {
+    for (const c of ['US', '']) {
       try { const items = await searchItunesCountry(q, c); if (items.length) return items; } catch (e) { /* try next */ }
     }
     return [];
   }
+
+  function nameNorm(s) { return String(s || '').toLowerCase().replace(/[^a-z0-9가-힣]/g, ''); }
+  /** pick the iTunes preview most likely to correspond to a lyrics item */
+  function pickItunesPreview(list, item) {
+    const withP = (list || []).filter((t) => t.previewUrl);
+    if (!withP.length) return null;
+    const ta = nameNorm(item.artist), tt = nameNorm(item.title);
+    let best = withP[0], bs = -999;
+    for (const t of withP) {
+      let sc = 0;
+      const a = nameNorm(t.artist), ti = nameNorm(t.title);
+      if (ta && a && (a.includes(ta) || ta.includes(a))) sc += 3;
+      if (tt && ti && (ti.includes(tt) || tt.includes(ti))) sc += 3;
+      if (/instrumental|karaoke|inst\.|piano|피아노|반주|엠알|mr\b/i.test(t.title) && !/inst/i.test(item.title)) sc -= 4;
+      if (t.duration && item.duration && Math.abs(t.duration - item.duration) > 45) sc -= 1;
+      if (sc > bs) { bs = sc; best = t; }
+    }
+    return best;
+  }
+
   function mergeSearch(lrc, itc) {
     const used = new Set(); const out = [];
     for (const l of lrc) {
@@ -1043,7 +1118,32 @@
     const lrc = r1.status === 'fulfilled' ? r1.value : [];
     const itc = r2.status === 'fulfilled' ? r2.value : [];
     const errs = (r1.status === 'rejected' ? 1 : 0) + (r2.status === 'rejected' ? 1 : 0);
-    state.search.results = mergeSearch(lrc, itc);
+    let merged = mergeSearch(lrc, itc);
+    // cross-search: LRCLIB rows that still lack an iTunes preview → search by "artist + title"
+    const need = merged.filter((x) => !x.previewUrl && (x.syncedLyrics || x.plainLyrics)).slice(0, 4);
+    if (need.length) {
+      await Promise.all(need.map(async (item) => {
+        try {
+          let best = pickItunesPreview(await searchItunesSmart(`${item.artist} ${item.title}`.trim()), item);
+          if (!best) best = pickItunesPreview(await searchItunesSmart(`${item.title} ${item.artist}`.trim()), item);
+          if (best && best.previewUrl) {
+            item.previewUrl = best.previewUrl;
+            if (!item.artwork) item.artwork = best.artwork || '';
+            item.itunesTitle = best.title; item.itunesArtist = best.artist;
+          }
+        } catch (e) { /* ignore one item */ }
+      }));
+      // drop iTunes-only duplicate rows whose preview is now attached to a lyrics row
+      const lyricPreviews = new Set(merged.filter((x) => (x.syncedLyrics || x.plainLyrics) && x.previewUrl).map((x) => x.previewUrl));
+      const seenPreview = new Set();
+      merged = merged.filter((x) => {
+        const isLyric = !!(x.syncedLyrics || x.plainLyrics);
+        if (!isLyric && x.previewUrl && lyricPreviews.has(x.previewUrl)) return false;
+        if (x.previewUrl) { if (seenPreview.has(x.previewUrl)) return false; seenPreview.add(x.previewUrl); }
+        return true;
+      });
+    }
+    state.search.results = merged;
     state.search.selectedIndex = -1;
     state.search.loading = false;
     $('searchBtn').disabled = false;
@@ -1059,32 +1159,104 @@
     state.search.selectedItem = item;
     state.search.selectedIndex = idx;
     renderSearchResults();
-    let lines = [];
-    let timed = false;
-    if (item.syncedLyrics) {
-      lines = parseLrc(item.syncedLyrics);
-      timed = lines.length > 0;
-    }
+    // invalidate any in-flight preview analysis of a previously selected result
+    if (state.previewToken) state.previewToken.cancelled = true;
+    let lrcLines = [];
+    if (item.syncedLyrics) lrcLines = parseLrc(item.syncedLyrics);
+    let lines = lrcLines.slice();
     if (!lines.length && item.plainLyrics) {
       lines = item.plainLyrics.split(/\r?\n/).map((s) => s.trim()).filter(Boolean).map((text) => ({ text }));
-      timed = false;
     }
-    let duration = item.duration || 0;
-    if (!duration && timed) duration = lines[lines.length - 1].time + 6;
-    if (!duration) duration = 180;
+    let fullDuration = item.duration || 0;
+    if (!fullDuration && lrcLines.length) fullDuration = lrcLines[lrcLines.length - 1].time + 6;
+    if (!fullDuration) fullDuration = 180;
+    const hasPreview = !!item.previewUrl;
     const song = {
       id: 'search:' + NC.Util.uid(),
       source: 'search',
       title: item.title, artist: item.artist,
-      emoji: '🔎', duration,
-      notes: [], lines, timed,
+      emoji: '🔎', duration: fullDuration,
+      notes: [], lines, timed: lrcLines.length > 0 && !hasPreview,
+      lrcLines, fullDuration,
       plainLyrics: item.plainLyrics || null,
       previewUrl: item.previewUrl || '', artwork: item.artwork || '', album: item.album || '',
-      baseRootPc: null, audioBuffer: null, builtinId: null
+      baseRootPc: null, audioBuffer: null, builtinId: null,
+      previewMode: false, previewLoading: hasPreview, previewLoaded: false, previewError: null
     };
     setCurrentSong(song);
     renderSearchSongActions(item);
-    showToast(`'${item.title}' 불러옴 — 음원 파일을 올리면 이 가사와 함께 멜로디를 분석해요`);
+    if (hasPreview) {
+      showToast(`'${item.title}' 30초 미리듣기 음원을 받아 박자·음정을 분석 중이에요…`);
+      autoAnalyzePreview(song, item);
+    } else {
+      showToast(`'${item.title}' 불러옴 — 미리듣기 음원이 없어 '내 파일 올리기'로 음원을 올려주세요`);
+    }
+  }
+
+  function updatePreviewStatus(song, text) {
+    if (state.song !== song) return;
+    const el = $('previewStatus');
+    if (el) el.textContent = text;
+    const pn = $('previewNote');
+    if (pn && song.previewLoading) pn.textContent = text.indexOf('🎧') === 0 ? text : '🎧 ' + text;
+  }
+
+  /** Auto-download the iTunes 30-second preview, decode it, then analyze BPM + melody. */
+  async function autoAnalyzePreview(song, item) {
+    const token = { cancelled: false };
+    state.previewToken = token;
+    try {
+      updatePreviewStatus(song, '🎧 30초 미리듣기 음원 다운로드 중…');
+      const a = await ensureCtx();
+      const resp = await fetch(item.previewUrl, { mode: 'cors' });
+      if (!resp.ok) throw new Error('HTTP ' + resp.status);
+      const arr = await resp.arrayBuffer();
+      if (token.cancelled || state.song !== song) return;
+      let audioBuffer;
+      try { audioBuffer = await a.ctx.decodeAudioData(arr); } catch (e) { throw new Error('decode'); }
+      if (token.cancelled || state.song !== song) return;
+      updatePreviewStatus(song, '🎧 30초 미리듣기 분석 중… 0%');
+      const res = await AN.analyzeAudioBuffer(audioBuffer, {
+        token,
+        onProgress: (p) => { if (!token.cancelled) updatePreviewStatus(song, `🎧 30초 미리듣기 분석 중… ${Math.round(p * 100)}%`); }
+      });
+      if (token.cancelled || state.song !== song) return;
+      song.audioBuffer = audioBuffer;
+      song.duration = audioBuffer.duration;
+      song.notes = res.notes;
+      song.bpm = res.bpm; song.beats = res.beats || []; song.beatConfidence = res.beatConfidence;
+      song.analysis = res.stats;
+      song.previewMode = true; song.previewLoading = false; song.previewLoaded = true; song.previewError = null;
+      song.timed = false; // LRC timings belong to the full song, not the 30s highlight
+      song.lines = (song.lrcLines && song.lrcLines.length) ? song.lrcLines : (song.lines || []);
+      song._beatGrid = undefined;
+      // refresh the stage UI for the now-playable song
+      state.duration = song.duration;
+      state.rollRange = computeRollRange(song, state.keyShift);
+      $('songSourceBadge').textContent = songSourceLabel(song);
+      $('songDuration').textContent = NC.formatTime(song.duration);
+      $('timeTotal').textContent = NC.formatTime(song.duration);
+      updateBpmBadge();
+      $('rollEmpty').classList.toggle('hidden', !!(song.notes && song.notes.length));
+      if (!song.notes.length) $('rollEmpty').textContent = '이 30초 구간에서는 멜로디를 충분히 찾지 못했어요 — 내 파일 올리기로 풀곡을 올려보세요';
+      const pn = $('previewNote');
+      if (pn) {
+        pn.classList.remove('hidden');
+        pn.textContent = `🎧 iTunes 30초 미리듣기(하이라이트) 구간 자동 분석 완료 · ${song.bpm ? '♩ ' + (Math.round(song.bpm * 10) / 10) + ' BPM' : 'BPM 미검출'} · 음표 ${song.notes.length}개 · 키 조절·가이드·채점 모두 이 30초 기준 (풀곡은 "내 파일 올리기")`;
+      }
+      renderAllFinder();
+      renderSearchSongActions(item);
+      updatePracticeUI(state.playOffset, state.mic.lastPitch || { voiced: false });
+      if (state.tab === 'practice') resizeCanvas();
+      if (song.notes.length < 3) showToast('30초 미리듣기에서 멜로디를 거의 찾지 못했어요. 내 파일 올리기로 풀곡을 올려보세요');
+      else showToast(`🎵 '${song.title}' 분석 완료! ${song.bpm ? 'BPM ' + Math.round(song.bpm) + ' · ' : ''}음표 ${song.notes.length}개 — 바로 부르고 채점받으세요`);
+    } catch (err) {
+      if (token.cancelled || state.song !== song) return;
+      song.previewLoading = false; song.previewLoaded = false; song.previewError = (err && err.message) || 'error';
+      renderSearchSongActions(item);
+      updatePreviewStatus(song, '⚠️ 미리듣기 음원을 받아 분석하지 못했어요. 아래 미리듣기 또는 "내 파일 올리기"를 이용해 주세요.');
+      showToast('미리듣기 음원을 불러오지 못했어요. 내 파일 올리기로 풀곡을 올려주세요');
+    }
   }
 
   /** YouTube URL pasted in the search box → lightweight reference-only song with embed */
@@ -1104,19 +1276,39 @@
     showToast('YouTube 영상 불러옴 · 듣기 참고용 (음정 분석 불가)');
   }
 
-  function renderSearchSongActions(item, attached) {
+  function renderSearchSongActions(item) {
     const wrap = $('searchSongActions');
     if (!item) { wrap.classList.add('hidden'); wrap.innerHTML = ''; return; }
+    const song = state.song;
     wrap.classList.remove('hidden');
+    let statusHtml = '';
+    let extra = '';
+    if (song && song.previewMode) {
+      const bpmTxt = song.bpm ? ` · ♩ ${Math.round(song.bpm * 10) / 10} BPM` : '';
+      statusHtml = `<div id="previewStatus" class="preview-status ok">✅ 30초 미리듣기 자동 분석 완료 · 음표 ${song.notes.length}개${bpmTxt} — 아래 노래 연습에서 바로 부르고 채점하세요!</div>`;
+    } else if (song && song.source === 'search' && song.audioBuffer && !song.previewMode) {
+      statusHtml = `<div id="previewStatus" class="preview-status ok">✅ 내 풀곡 음원 분석 완료 · 음표 ${song.notes.length}개${song.bpm ? ' · ♩ ' + (Math.round(song.bpm * 10) / 10) + ' BPM' : ''} — 아래에서 바로 부르고 채점하세요!</div>`;
+    } else if (song && song.previewLoading) {
+      statusHtml = `<div id="previewStatus" class="preview-status">🎧 30초 미리듣기 음원을 받아 박자·음정을 분석 중…</div>`;
+    } else if (song && song.previewError) {
+      statusHtml = `<div id="previewStatus" class="preview-status err">⚠️ 미리듣기 음원을 불러오지 못했어요. 아래 미리듣기나 '내 파일 올리기'를 이용해 주세요.</div>`;
+      extra = `<div><div class="small dim" style="margin-bottom:4px">🎧 iTunes 30초 미리듣기 (듣기 전용)</div><audio controls preload="none" src="${escapeHtml(item.previewUrl)}"></audio></div>`;
+    } else if (!item.previewUrl) {
+      statusHtml = `<div id="previewStatus" class="preview-status dim">이 곡은 미리듣기 음원이 없어요 — '내 파일 올리기'로 음원을 올려주세요.</div>`;
+    }
     wrap.innerHTML = `
+      ${statusHtml}
       <div class="row">
-        <button id="attachAudioBtn" class="btn primary small" style="flex:1">📁 이 곡 음원 파일 올려서 멜로디 분석</button>
+        <button id="attachAudioBtn" class="btn ghost small" style="flex:1">📁 내 파일 올리기 (풀곡용)</button>
         <button id="ytFromSearchBtn" class="btn ghost small">▶ YouTube에서 듣기</button>
       </div>
-      ${item.previewUrl ? `<div><div class="small dim" style="margin-bottom:4px">🎧 iTunes 30초 미리듣기 (듣기 전용 · 키 조절·채점 불가)</div><audio controls preload="none" src="${escapeHtml(item.previewUrl)}"></audio></div>` : ''}
-      <div class="small dim">${attached ? '✅ 이 곡에 내 음원이 연결됐어요! 아래 노래 연습에서 바로 부르고 채점받을 수 있어요.' : '싱크 가사를 그대로 유지한 채 음원을 분석해요. 곡과 같은 음원 파일(MP3·M4A·WAV)이면 가사가 정확히 맞아요.'}</div>`;
+      ${extra}
+      <div class="small dim">🎧 검색한 곡은 iTunes 30초 미리듣기(하이라이트) 음원을 자동으로 받아 박자(BPM)·음정을 분석해요. 가사 타이밍은 원곡 기준이라 30초 구간과는 맞지 않을 수 있고, 풀곡으로 부르려면 '내 파일 올리기'로 같은 곡 파일을 올려주세요.</div>`;
     $('attachAudioBtn').addEventListener('click', () => $('attachFileInput').click());
     $('ytFromSearchBtn').addEventListener('click', openYoutube);
+    if (song && song.previewLoading) {
+      updatePreviewStatus(song, '🎧 30초 미리듣기 음원을 받아 박자·음정을 분석 중…');
+    }
   }
 
   // ════════════════════════════════ FILE UPLOAD / ANALYSIS ════════════════════════════════
@@ -1147,29 +1339,39 @@
       const baseSong = (attach && state.song && state.song.source === 'search') ? state.song : null;
       let song;
       if (baseSong) {
+        const lrcLines = baseSong.lrcLines || [];
         song = Object.assign({}, baseSong, {
           audioBuffer, duration: audioBuffer.duration, notes: res.notes,
-          analysis: res.stats
+          bpm: res.bpm, beats: res.beats || [], beatConfidence: res.beatConfidence,
+          analysis: res.stats,
+          previewMode: false, previewLoading: false, previewLoaded: false, previewError: null,
+          timed: lrcLines.length > 0,
+          lines: lrcLines.length ? lrcLines : baseSong.lines
         });
+        song._beatGrid = undefined;
       } else {
         const baseName = file.name.replace(/\.[^.]+$/, '');
         song = {
           id: 'upload:' + NC.Util.uid(), source: 'upload', builtinId: null,
           title: baseName, artist: '내 음원', emoji: '🎧',
           duration: audioBuffer.duration, audioBuffer, notes: res.notes,
+          bpm: res.bpm, beats: res.beats || [], beatConfidence: res.beatConfidence,
           lines: [], timed: false, plainLyrics: null, baseRootPc: null,
           previewUrl: '', fileInfo: { name: file.name, size: file.size }, analysis: res.stats
         };
       }
+      // attaching a full file to a searched song stops any preview analysis in flight
+      if (state.previewToken) state.previewToken.cancelled = true;
       setCurrentSong(song);
-      if (baseSong) renderSearchSongActions(state.search.selectedItem, true);
+      if (baseSong) renderSearchSongActions(state.search.selectedItem);
       if (res.notes.length < 3) {
         st.textContent = `⚠️ '${file.name}'에서 멜로디를 충분히 찾지 못했어요 (${res.notes.length}개). 다른 곡이나 내장곡을 이용해 주세요.`;
         showToast('멜로디를 거의 찾지 못했어요. 다른 음원을 시도해 주세요');
       } else {
         const mn = res.stats.minMidi != null ? NC.midiToName(res.stats.minMidi) : '—';
         const mx = res.stats.maxMidi != null ? NC.midiToName(res.stats.maxMidi) : '—';
-        st.textContent = `✅ '${file.name}' 분석 완료 · 음표 ${res.notes.length}개 · 음역 ${mn}~${mx} · ${NC.formatTime(audioBuffer.duration)}`;
+        const bpmTxt = res.bpm ? ` · ♩ ${Math.round(res.bpm * 10) / 10} BPM` : '';
+        st.textContent = `✅ '${file.name}' 분석 완료 · 음표 ${res.notes.length}개 · 음역 ${mn}~${mx}${bpmTxt} · ${NC.formatTime(audioBuffer.duration)}`;
         showToast(`🎵 '${song.title}' 분석 완료! 이제 부르면서 연습해 보세요`);
       }
     } catch (err) {
@@ -1259,6 +1461,31 @@
     const lead = 0.3 * winSec;
     const t0 = t - lead;
     const xOf = (tt) => padL + ((tt - t0) / winSec) * plotW;
+
+    // vertical beat grid (bar lines stronger every beatsPerBar beats)
+    const grid = getBeatGrid(song);
+    if (grid && grid.beats && grid.beats.length) {
+      const bpb = grid.beatsPerBar || 4;
+      const beats = grid.beats;
+      for (let k = 0; k < beats.length; k++) {
+        const bt = beats[k];
+        if (bt < t0 - 0.05) continue;
+        if (bt > t0 + winSec + 0.05) break;
+        const bx = Math.round(xOf(bt)) + 0.5;
+        if (bx < padL || bx > W - padR) continue;
+        const isBar = (k % bpb) === 0;
+        ctx.strokeStyle = isBar ? 'rgba(148, 163, 184, 0.30)' : 'rgba(148, 163, 184, 0.10)';
+        ctx.lineWidth = isBar ? 1.3 : 1;
+        ctx.beginPath(); ctx.moveTo(bx, padT); ctx.lineTo(bx, H - padB); ctx.stroke();
+        if (isBar) {
+          ctx.fillStyle = 'rgba(148, 163, 184, 0.55)';
+          ctx.font = '700 9px system-ui, sans-serif';
+          ctx.textAlign = 'left'; ctx.textBaseline = 'top';
+          const barNo = Math.floor(k / bpb) + 1;
+          if (bx < W - padR - 16) ctx.fillText(String(barNo), bx + 2, padT + 1);
+        }
+      }
+    }
     const semis = hi - lo;
     const rowH = plotH / semis;
     const barH = Math.max(8, Math.min(18, rowH * 0.95));

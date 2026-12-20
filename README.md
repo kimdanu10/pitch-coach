@@ -10,7 +10,7 @@
 
 | 탭 | 기능 |
 | --- | --- |
-| 🎤 **노래 연습** | 내장곡 3곡 · 제목 검색(LRCLIB 싱크 가사 + iTunes 메타/미리듣기) · 내 음원 업로드(MP3/M4A/WAV/OGG) → 자동 멜로디 분석 · 키 조절(−6~+6반음, 실시간 피치 시프트) · 가이드 음 ON/OFF · 마이크 감도 · 60fps 피아노롤(목표 음정 바 + 내 목소리 실시간 궤적) · 실시간 피드백(정확!/높아요/낮아요) · 노래 종료 후 100점 만점 채점 리포트(등급 S~D, 정확도, 최대 콤보, 평균 센트 편차, 구간별 요약) · YouTube 보조 연동(제목 검색/URL 임베드, 분석 불가 안내) |
+| 🎤 **노래 연습** | 내장곡 3곡 · **제목만 검색하면 원클릭 자동 분석**(LRCLIB 싱크 가사 + iTunes 30초 미리듣기 자동 다운로드 → 디코딩 → BPM·박자 그리드·멜로디 노트 자동 추출 → 파일 없이 바로 키 조절·가이드·마이크 비교·채점) · 내 파일 올리기(풀곡용, MP3/M4A/WAV/OGG) · 키 조절(−6~+6반음, 실시간 피치 시프트) · 가이드 음 ON/OFF · 마이크 감도 · 60fps 피아노롤(목표 음정 바 + 박자 세로 눈금선 + 내 목소리 실시간 궤적) · 실시간 피드백(정확!/높아요/낮아요) · 노래 종료 후 100점 만점 채점 리포트(등급 S~D, 정확도, 최대 콤보, 평균 센트 편차, 구간별 요약) · YouTube 보조 연동(제목 검색/URL 임베드, 분석 불가 안내) |
 | 🎹 **도레미 확인** | 옥타브 선택(도3~도4 / 도4~도5 / 도5~도6) 8음 건반, 건반 클릭 시 기준음 재생 + 실시간 튜너(바늘·센트·정확도 색), **도→도 순서대로 맞추기** 챌린지(각 음 0.7초 유지) |
 | 🎯 **내 키 찾기** | 최저음 2초 유지 측정 → 최고음 2초 유지 측정 → 내 음역대 판정·시각화 → 곡 음역과 비교해 가장 편한 추천 키 계산 → 원클릭 `추천 키 적용` |
 | 📊 **기록** | `localStorage`에 저장된 연습 기록(총 연습·평균/최고 점수·총 시간, 기록별 점수·등급·정확도·콤보·평균 편차), 개별 삭제 / 전체 삭제(2회 확인) |
@@ -31,8 +31,10 @@
 - **`js/shift-worklet.js` — 실시간 피치 시프터 (AudioWorklet)**: WSOLA(파형 유사도 정렬 시간 신축) + 리샘플링 2단 구조.
   재생 속도(길이)는 유지한 채 반음 비율 `2^(shift/12)`만큼 피치를 바꿉니다. 지연 ≈70ms(타임라인에 자동 보정),
   −3/+4/+6 반음에서 ±0.6¢ 이내 정확도로 검증. (단순 granular overlap-add는 지속음에서 상쇄되는 문제가 있어 WSOLA로 대체)
-- **`js/analyzer.js` — 멜로디 자동 분석**: 업로드 음원 디코딩 → 모노 다운믹스/16kHz 리샘플 → 프레임 RMS 노이즈 게이트 →
-  YIN(신뢰도 필터) → 중앙값 스무딩 → 옥타브 점프 보정 → 노트 분할/병합으로 목표 음정 타임라인 생성. 진행률 표시와 취소 지원.
+- **`js/analyzer.js` — 멜로디·박자 자동 분석**: 업로드·미리듣기 음원 디코딩 → 모노 다운믹스/16kHz 리샘플 → 프레임 RMS 노이즈 게이트 →
+  YIN(신뢰도 필터) → 중앙값 스무딩 → 옥타브 점프 보정 → 노트 분할/병합으로 목표 음정 타임라인 생성.
+  같은 음원에서 **에너지 온셋 노벨티 곡선의 자기상관(2x·4x 배음 강화)으로 BPM을 추정**하고, 온셋 정렬로 비트 그리드를 만들어 피아노롤에 박자/마디 세로선을 그립니다(합성 클릭 96/120/140 BPM → 오차 ≤0.4 BPM). 진행률 표시와 취소 지원.
+- **검색·자동 미리듣기 흐름**: iTunes Search는 `country=US`(빈 결과 시 country 없음)로 조회하고, LRCLIB 결과의 `artistName + trackName`으로 교차 검색해 `previewUrl` 매칭률을 높입니다. 검색 결과를 누르면 `previewUrl`(`Access-Control-Allow-Origin: *`)을 `fetch → decodeAudioData → BPM/멜로디 분석`까지 자동 수행하고, **30초 하이라이트 구간 기준**임을 화면에 명시합니다. 풀곡은 보조 버튼 '내 파일 올리기'로 올리면 같은 제목·가사를 유지한 채 전체 곡을 다시 분석합니다.
 - **`js/songs.js`** — 내장곡 악보(정확한 MIDI 멜로디·가사·코드) 및 타임라인 빌더.
 
 ## 채점 방식
@@ -52,9 +54,11 @@ python3 -m http.server 8765 --directory work/pitch-coach
 
 # 검증 스크립트 (헤드리스 Chromium / Playwright)
 python3 work/pitch-coach/checks/make_fixtures.py   # 테스트용 WAV·JSON 픽스처 생성
-python3 work/pitch-coach/checks/test_dsp.py         # DSP 단위 검증 (YIN·분석기·피치 시프터·내장곡)
-python3 work/pitch-coach/checks/e2e_test.py         # 전체 E2E (A: 40개 · B: 5개 체크, 스크린샷 checks/shots/)
+python3 work/pitch-coach/checks/test_dsp.py         # DSP 단위 검증 22개 (YIN·분석기·BPM·피치 시프터·내장곡)
+python3 work/pitch-coach/checks/e2e_test.py         # 전체 E2E 50개 체크 (A: 45개 · B: 5개, 스크린샷 checks/shots/)
 ```
+
+E2E에는 실제 네트워크로 '밤양갱'을 검색해 iTunes 30초 미리듣기를 자동으로 받아 디코딩·BPM·멜로디를 분석하고 +2키로 재생하는 라이브 검증(`A9c`~`A9c''`, 스크린샷 `21_search_live_bamyanggaeng.png`·`22_live_bamyanggaeng_preview_playing.png`)이 포함됩니다.
 
 `checks/shots/`에 모바일(390×844) 기준 주요 화면 스크린샷이 저장됩니다.
 
@@ -75,6 +79,7 @@ checks/               검증 스크립트·픽스처·스크린샷
 ## 참고
 
 - 마이크(`getUserMedia`)와 AudioWorklet은 **HTTPS**(GitHub Pages) 또는 `localhost`에서만 동작합니다.
-- 외부 검색 API: [LRCLIB](https://lrclib.net) (가사, CORS `*`), iTunes Search API (앨범아트·30초 미리듣기, JSONP 폴백). 검색이 불가능해도 내장곡·파일 업로드는 오프라인으로 동작합니다.
+- 외부 검색 API: [LRCLIB](https://lrclib.net) (가사, CORS `*`), iTunes Search API (앨범아트·30초 미리듣기, JSONP 폴백; KR 스토어프런트는 한국어 검색 시 0건을 반환해 US/no-country를 사용). 검색이 불가능해도 내장곡·파일 업로드는 오프라인으로 동작합니다.
+- 검색 곡은 iTunes 30초 미리듣기(하이라이트) 구간을 자동 분석한 것이라 가사 타이밍(LRC, 원곡 기준)과는 맞지 않을 수 있으며, 화면에 그 안내를 표시합니다.
 - YouTube 오디오는 브라우저 보안 정책상 Web Audio로 분석할 수 없어, 임베드/새 창 보기는 듣기 참고용으로만 제공합니다(화면에 안내 표시).
 - 앱 프로필/데이터는 전부 기기 브라우저의 `localStorage`에만 저장됩니다(`pitchcoach.records.v1`, `pitchcoach.range.v1`).

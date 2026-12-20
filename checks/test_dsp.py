@@ -59,6 +59,10 @@ def main():
     chk("detector 440Hz voiced", res["detector"]["voiced"] and abs(res["detector"]["freq"] - 440) < 4)
     mids = [n["m"] for n in res["analyzer"]["notes"]]
     chk("analyzer detected 5 notes with right pitches " + str(mids), mids == [57, 61, 64, 69, 72])
+    for k, v in res["tempo"].items():
+        cents = 0
+        chk(f"tempo {k} -> {v['bpm']} BPM (expected {v['expected']}, {v['beats']} beats, conf {v['conf']})",
+            v["bpm"] is not None and abs(v["bpm"] - v["expected"]) <= 3.0 and v["beats"] >= 8)
     sh = res["shift"]
     for key in ("up4", "down3", "same", "up6"):
         v = sh[key]

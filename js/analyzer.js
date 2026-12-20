@@ -19,6 +19,95 @@
   }
 
   /**
+   * Estimate tempo (BPM) and a beat grid from an energy-onset novelty curve.
+   * x: mono Float32Array at sampleRate `sr`. Returns { bpm, beats, confidence }.
+   */
+  function analyzeTempo(x, sr) {
+    const hop = Math.max(1, Math.round(0.0125 * sr)); // 12.5 ms frame hop (80 Hz @16k)
+    const win = hop * 2;
+    const nFrames = Math.floor((x.length - win) / hop) + 1;
+    if (nFrames < 120) return { bpm: null, beats: [], confidence: 0, beatPeriod: 0 };
+    const dur = x.length / sr;
+
+    // 1) RMS energy envelope
+    const env = new Float32Array(nFrames);
+    let envSum = 0;
+    for (let f = 0; f < nFrames; f++) {
+      const off = f * hop;
+      let s = 0;
+      for (let i = 0; i < win; i++) { const v = x[off + i]; s += v * v; }
+      env[f] = Math.sqrt(s / win);
+      envSum += env[f];
+    }
+    if (envSum / nFrames < 1e-4) return { bpm: null, beats: [], confidence: 0, beatPeriod: 0 };
+
+    // 2) log-energy onset novelty (positive half-wave rectified difference), lightly smoothed
+    const raw = new Float32Array(nFrames);
+    for (let f = 1; f < nFrames; f++) {
+      const a = Math.log1p(30 * env[f]), b = Math.log1p(30 * env[f - 1]);
+      raw[f] = a > b ? a - b : 0;
+    }
+    const o = new Float32Array(nFrames);
+    for (let f = 1; f < nFrames - 1; f++) o[f] = (raw[f - 1] + raw[f] + raw[f + 1]) / 3;
+    let oEnergy = 0;
+    for (let f = 0; f < nFrames; f++) oEnergy += o[f] * o[f];
+    if (oEnergy < 1e-7) return { bpm: null, beats: [], confidence: 0, beatPeriod: 0 };
+
+    const rate = sr / hop; // envelope frames per second (80)
+    const lagMin = Math.max(2, Math.floor((60 * rate) / 200)); // 200 BPM
+    const lagMax = Math.ceil((60 * rate) / 50);              // 50 BPM
+
+    // 3) normalized autocorrelation of the onset curve
+    const acLen = lagMax * 4 + 4;
+    const ac = new Float32Array(acLen);
+    for (let L = 1; L < acLen; L++) {
+      if (L >= nFrames - 2) break;
+      let num = 0, ea = 0, eb = 0;
+      const lim = nFrames - L;
+      for (let i = 0; i < lim; i++) {
+        const a = o[i], b = o[i + L];
+        num += a * b; ea += a * a; eb += b * b;
+      }
+      ac[L] = num / Math.sqrt(ea * eb + 1e-12);
+    }
+
+    // 4) pick the beat lag, reinforcing harmonics (2x, 4x) to avoid octave errors
+    let bestL = 0, bestScore = -1;
+    for (let L = lagMin; L <= lagMax; L++) {
+      const sc = ac[L] + 0.6 * ac[L * 2] + 0.3 * ac[L * 4];
+      if (sc > bestScore) { bestScore = sc; bestL = L; }
+    }
+    const confidence = Math.max(0, Math.min(1, bestScore));
+    if (bestL === 0 || confidence < 0.08) return { bpm: null, beats: [], confidence, beatPeriod: 0 };
+
+    // parabolic refinement around the chosen lag
+    let Lf = bestL;
+    const s0 = ac[bestL - 1], s1 = ac[bestL], s2 = ac[bestL + 1];
+    const den = s0 - 2 * s1 + s2;
+    if (Math.abs(den) > 1e-9) Lf = bestL + 0.5 * (s0 - s2) / den;
+    let bpm = (60 * rate) / Lf;
+    while (bpm < 75) bpm *= 2;
+    while (bpm >= 180) bpm /= 2;
+    const bpmRounded = Math.round(bpm * 10) / 10;
+    const period = (60 * rate) / bpm; // beat period in envelope frames
+
+    // 5) beat phase: align the grid to the strongest onset pattern
+    let bestPhase = 0, bestPS = -1;
+    for (let ph = 0; ph < period; ph += 0.5) {
+      let s = 0;
+      for (let t = ph; t < nFrames - 1; t += period) {
+        const i = Math.round(t);
+        s += o[i] + 0.5 * (o[i - 1] || 0) + 0.5 * (o[i + 1] || 0);
+      }
+      if (s > bestPS) { bestPS = s; bestPhase = ph; }
+    }
+    const firstBeat = bestPhase / rate;
+    const beats = [];
+    for (let t = firstBeat; t < dur; t += 60 / bpm) beats.push(+t.toFixed(3));
+    return { bpm: bpmRounded, beats, confidence, beatPeriod: 60 / bpm };
+  }
+
+  /**
    * Analyze mono PCM (Float32Array at `sr`) into melody notes.
    * Async & chunked so the UI can paint progress; supports {cancelled} token.
    */
@@ -26,6 +115,9 @@
     opts = opts || {};
     const onProgress = opts.onProgress || function () {};
     const token = opts.token || { cancelled: false };
+
+    // tempo & beat grid (fast, synchronous)
+    const tempo = analyzeTempo(x, sr);
 
     const frameLen = 768;              // 48 ms @ 16 kHz
     const hop = 400;                   // 25 ms
@@ -178,12 +270,17 @@
     for (const n of notes) { if (n.midi < minMidi) minMidi = n.midi; if (n.midi > maxMidi) maxMidi = n.midi; }
     return {
       notes,
+      bpm: tempo.bpm,
+      beats: tempo.beats,
+      beatConfidence: tempo.confidence,
       stats: {
         noteCount: notes.length,
         voicedRatio: numFrames ? voicedIdx.length / numFrames : 0,
         noiseGate: gate,
         minMidi: notes.length ? minMidi : null,
-        maxMidi: notes.length ? maxMidi : null
+        maxMidi: notes.length ? maxMidi : null,
+        bpm: tempo.bpm,
+        beatCount: tempo.beats.length
       }
     };
   }
@@ -198,6 +295,6 @@
     return out;
   }
 
-  root.PitchAnalyzer = { analyzeAudioBuffer, analyzeMono };
+  root.PitchAnalyzer = { analyzeAudioBuffer, analyzeMono, analyzeTempo };
   if (typeof module !== 'undefined' && module.exports) module.exports = root.PitchAnalyzer;
 })(typeof globalThis !== 'undefined' ? globalThis : this);

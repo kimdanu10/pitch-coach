@@ -165,6 +165,13 @@ main { max-width: 780px; margin: 0 auto; padding: 12px 12px 30px; }
 .search-song-actions { margin-top: 10px; padding-top: 10px; border-top: 1px dashed var(--line); display: flex; flex-direction: column; gap: 8px; }
 .search-song-actions .row { display: flex; gap: 8px; flex-wrap: wrap; }
 .search-song-actions audio { width: 100%; height: 40px; }
+.preview-status { font-size: 13px; font-weight: 700; line-height: 1.45; padding: 8px 10px; border-radius: 10px; background: rgba(124, 92, 255, .12); border: 1px solid rgba(124, 92, 255, .3); color: #d9d2ff; }
+.preview-status.ok { background: rgba(52, 211, 153, .12); border-color: rgba(52, 211, 153, .4); color: #a8f5dc; }
+.preview-status.err { background: rgba(248, 113, 113, .12); border-color: rgba(248, 113, 113, .4); color: #ffc0c0; }
+.preview-status.dim { background: rgba(255, 255, 255, .03); border-color: var(--line-soft); color: var(--dim); font-weight: 600; }
+.preview-note { margin-top: 10px; padding: 7px 10px; border-radius: 10px; background: rgba(251, 191, 36, .09); border: 1px solid rgba(251, 191, 36, .3); color: #ffe3a3; font-size: 11.5px; line-height: 1.45; }
+#previewNotice { margin-top: 2px; line-height: 1.5; }
+#previewNotice b { color: #d9d2ff; }
 
 /* ───────────── tab 1: stage ───────────── */
 .song-head { display: flex; align-items: center; gap: 10px; }

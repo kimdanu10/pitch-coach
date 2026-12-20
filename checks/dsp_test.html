@@ -76,7 +76,28 @@ async function testAll() {
   }
   let lastP = 0;
   const res = await AN.analyzeMono(x, sr16, { onProgress: (p) => { lastP = p; } });
-  out.analyzer = { notes: res.notes.map(n => ({ s: +n.start.toFixed(2), e: +n.end.toFixed(2), m: n.midi })), stats: res.stats, progress: lastP };
+  out.analyzer = { notes: res.notes.map(n => ({ s: +n.start.toFixed(2), e: +n.end.toFixed(2), m: n.midi })), stats: res.stats, progress: lastP, bpm: res.bpm, beats: res.beats ? res.beats.length : 0 };
+
+  // 4b. tempo estimation on a synthetic click+pulse track (known BPM)
+  function makePulseTrack(sr, bpm, dur) {
+    const n = Math.round(sr * dur);
+    const x = new Float32Array(n);
+    const period = 60 / bpm;
+    for (let t = 0.15; t < dur; t += period) {
+      const s = Math.round(t * sr);
+      for (let i = 0; i < Math.round(0.03 * sr) && s + i < n; i++) {
+        x[s + i] += 0.7 * Math.exp(-i / (0.008 * sr)) * Math.sin(2 * Math.PI * 90 * i / sr);
+      }
+    }
+    for (let i = 0; i < n; i++) x[i] += 0.08 * Math.sin(2 * Math.PI * 220 * i / sr) + 0.03 * Math.sin(2 * Math.PI * 330 * i / sr);
+    return x;
+  }
+  out.tempo = {};
+  for (const bpm of [96, 120, 140]) {
+    const tr = makePulseTrack(sr16, bpm, 12);
+    const t = AN.analyzeTempo(tr, sr16);
+    out.tempo['bpm' + bpm] = { bpm: t.bpm, beats: t.beats.length, conf: +t.confidence.toFixed(3), firstBeats: t.beats.slice(0, 4), expected: bpm };
+  }
 
   // 5. pitch shifter (OfflineAudioContext)
   out.shift = {};

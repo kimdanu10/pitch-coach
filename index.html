@@ -44,9 +44,10 @@
       <div id="searchStatus" class="small dim" style="margin-top:6px"></div>
       <div id="searchResults" class="search-results"></div>
       <div class="upload-row">
-        <label for="fileInput" class="btn ghost upload-btn" id="uploadLabel">📁 내 음원 파일 업로드 · 멜로디 자동 분석 (MP3 · M4A · WAV · OGG)</label>
+        <label for="fileInput" class="btn ghost upload-btn" id="uploadLabel">📁 내 파일 올리기 · 풀곡 음원 분석 (MP3 · M4A · WAV · OGG)</label>
         <input id="fileInput" type="file" accept="audio/*,.mp3,.m4a,.wav,.ogg,.flac,.aac" hidden>
         <div id="uploadStatus" class="small dim"></div>
+        <div class="small dim" id="previewNotice">🎧 <b>노래 제목만 검색하면</b> iTunes 30초 미리듣기(하이라이트) 음원을 자동으로 받아 박자(BPM)·음정을 분석해 바로 키 조절·가이드·채점까지 돼요. 풀곡으로 부르고 싶을 때만 '내 파일 올리기'를 쓰면 돼요.</div>
       </div>
       <div id="searchSongActions" class="search-song-actions hidden"></div>
       <input id="attachFileInput" type="file" accept="audio/*,.mp3,.m4a,.wav,.ogg,.flac,.aac" hidden>
@@ -60,6 +61,7 @@
           <div class="song-sub">
             <span id="songArtist">—</span> · <span id="songSourceBadge" class="badge">대기</span> · <span id="songDuration">0:00</span>
             <span id="songKeyInfo" class="badge cyan hidden"></span>
+            <span id="songBpmInfo" class="badge amber hidden"></span>
           </div>
         </div>
         <button id="lyricsToggle" class="btn small ghost">가사</button>
@@ -75,6 +77,8 @@
       <div id="lyricsPanel" class="lyrics-panel hidden">
         <div id="lyricsFull" class="lyrics-full"></div>
       </div>
+
+      <div id="previewNote" class="preview-note hidden"></div>
 
       <div class="lyric-live">
         <div id="lyricNow" class="lyric-now">—</div>
