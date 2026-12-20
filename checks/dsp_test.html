@@ -1,0 +1,126 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>PitchCoach DSP tests</title></head>
+<body>
+<pre id="out">loading…</pre>
+<script src="../js/notes.js"></script>
+<script src="../js/yin.js"></script>
+<script src="../js/analyzer.js"></script>
+<script src="../js/songs.js"></script>
+<script>
+const NC = window.PitchNotes, YIN = window.PitchYin, AN = window.PitchAnalyzer, SG = window.PitchSongs;
+
+function synthTone(sr, dur, freq, harmonics) {
+  const n = Math.round(sr * dur);
+  const x = new Float32Array(n);
+  const hs = harmonics || [1, 0.5, 0.25];
+  for (let i = 0; i < n; i++) {
+    const t = i / sr;
+    let v = 0;
+    for (let h = 0; h < hs.length; h++) v += hs[h] * Math.sin(2 * Math.PI * freq * (h + 1) * t);
+    x[i] = v * 0.3;
+  }
+  return x;
+}
+
+async function testAll() {
+  const out = {};
+  // 1. notes
+  out.notes = {
+    midiToFreq69: NC.midiToFreq(69),
+    freqToMidi440: NC.freqToMidi(440),
+    name60: NC.midiToName(60),
+    ko60: NC.midiToKo(60),
+    ko69: NC.midiToKo(69),
+    time95: NC.formatTime(95.4),
+    keyShift: NC.keyNameForShift(0, -2)
+  };
+
+  // 2. YIN static
+  const sr24 = 24000;
+  out.yin = {};
+  for (const f of [82.4, 110, 220, 440, 880]) {
+    const tone = synthTone(sr24, 0.25, f);
+    const r = YIN.yinDetect(tone, sr24, { minFreq: 65, maxFreq: 1100, threshold: 0.15 });
+    out.yin['f' + f] = { voiced: r.voiced, freq: +r.freq.toFixed(2), cents: +NC.midiToCents(r.freq, NC.freqToMidi(f)).toFixed(2), conf: +r.confidence.toFixed(3) };
+  }
+  // noise -> unvoiced
+  let seed = 12345;
+  function rnd() { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return seed / 0x7fffffff * 2 - 1; }
+  const noise = new Float32Array(2048); for (let i = 0; i < noise.length; i++) noise[i] = rnd() * 0.2;
+  const rn = YIN.yinDetect(noise, 48000, { minFreq: 65, maxFreq: 1100, threshold: 0.15 });
+  out.yin.noise = { voiced: rn.voiced, conf: +rn.confidence.toFixed(3) };
+  // silence -> unvoiced
+  const rs = YIN.yinDetect(new Float32Array(2048), 48000, { minFreq: 65, maxFreq: 1100 });
+  out.yin.silence = { voiced: rs.voiced, rms: rs.rms };
+
+  // 3. YinDetector (decimation 2 @48k, 4096 samples)
+  const sr48 = 48000;
+  const tone48 = synthTone(sr48, 4096 / sr48, 440);
+  const det = new YIN.YinDetector(sr48, { decimation: 2, minFreq: 70, maxFreq: 1000 });
+  const rd = det.detect(tone48);
+  out.detector = { voiced: rd.voiced, freq: +rd.freq.toFixed(2), conf: +rd.confidence.toFixed(3) };
+
+  // 4. analyzer: synthetic melody
+  const sr16 = 16000;
+  const seq = [[0, 0.6, 220.0], [0.6, 1.2, 277.18], [1.2, 1.8, 329.63], [1.8, 2.2, 0], [2.2, 2.8, 440.0], [2.8, 3.3, 523.25]];
+  const total = Math.round(sr16 * 3.5);
+  const x = new Float32Array(total);
+  for (const [a, b, f] of seq) {
+    if (!f) continue;
+    const s = Math.round(a * sr16), e = Math.round(b * sr16);
+    for (let i = s; i < e; i++) {
+      const t = (i - s) / sr16;
+      const env = Math.min(1, t / 0.02) * Math.min(1, (b - a - t) / 0.03);
+      x[i] = env * 0.3 * (Math.sin(2 * Math.PI * f * t) + 0.4 * Math.sin(4 * Math.PI * f * t) + 0.2 * Math.sin(6 * Math.PI * f * t));
+    }
+  }
+  let lastP = 0;
+  const res = await AN.analyzeMono(x, sr16, { onProgress: (p) => { lastP = p; } });
+  out.analyzer = { notes: res.notes.map(n => ({ s: +n.start.toFixed(2), e: +n.end.toFixed(2), m: n.midi })), stats: res.stats, progress: lastP };
+
+  // 5. pitch shifter (OfflineAudioContext)
+  out.shift = {};
+  async function renderShift(ratio, freq, dur) {
+    const sr = 48000;
+    const ctx = new OfflineAudioContext(2, Math.round(sr * dur), sr);
+    await ctx.audioWorklet.addModule('../js/shift-worklet.js');
+    const node = new AudioWorkletNode(ctx, 'pitch-shifter', {
+      numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [2],
+      processorOptions: { initialRatio: ratio, channels: 2 }
+    });
+    let ready = null;
+    node.port.onmessage = (e) => { ready = e.data; };
+    const osc = ctx.createOscillator();
+    osc.type = 'sine'; osc.frequency.value = freq;
+    const g = ctx.createGain(); g.gain.value = 0.5;
+    osc.connect(g); g.connect(node); node.connect(ctx.destination);
+    osc.start(0); osc.stop(dur);
+    const buf = await ctx.startRendering();
+    const ch = buf.getChannelData(0);
+    // analyze a window in the middle
+    const start = Math.round(sr * 0.5), len = 4096;
+    const yin = YIN.yinDetect(ch.subarray(start, start + len), sr, { minFreq: 60, maxFreq: 1200, threshold: 0.15 });
+    // RMS of steady part
+    let ss = 0; for (let i = start; i < start + len; i++) ss += ch[i] * ch[i];
+    // first non-zero output sample (latency check)
+    let firstNZ = -1; for (let i = 0; i < ch.length; i++) { if (Math.abs(ch[i]) > 1e-4) { firstNZ = i; break; } }
+    return { freq: yin.voiced ? +yin.freq.toFixed(2) : null, voiced: yin.voiced, conf: +yin.confidence.toFixed(3), rms: +Math.sqrt(ss / len).toFixed(4), len: ch.length, dur: buf.duration, firstNZ, ready };
+  }
+  out.shift.up4 = Object.assign(await renderShift(Math.pow(2, 4 / 12), 220, 2.0), { expected: +(220 * Math.pow(2, 4 / 12)).toFixed(2) });
+  out.shift.down3 = Object.assign(await renderShift(Math.pow(2, -3 / 12), 440, 2.0), { expected: +(440 * Math.pow(2, -3 / 12)).toFixed(2) });
+  out.shift.same = Object.assign(await renderShift(1, 330, 2.0), { expected: 330 });
+  out.shift.up6 = Object.assign(await renderShift(Math.pow(2, 6 / 12), 110, 2.0), { expected: +(110 * Math.pow(2, 6 / 12)).toFixed(2) });
+
+  // 6. songs
+  const songs = SG.getBuiltinSongs();
+  out.songs = songs.map(s => ({
+    id: s.id, title: s.title, duration: s.duration, notes: s.notes.length, lines: s.lines.length, bars: s.bars.length,
+    first: s.notes[0], last: s.notes[s.notes.length - 1], minMidi: Math.min(...s.notes.map(n => n.midi)), maxMidi: Math.max(...s.notes.map(n => n.midi)),
+    linesOk: s.lines.every(l => typeof l.text === 'string' && isFinite(l.time))
+  }));
+  return out;
+}
+window.__runTests = testAll;
+document.getElementById('out').textContent = 'ready';
+</script>
+</body></html>
